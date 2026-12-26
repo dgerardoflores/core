@@ -1,3 +1,4 @@
+import { flushPendingRootFunctionRefs } from '../rendererTemplateRef'
 import {
   Comment,
   type VNode,
@@ -762,6 +763,9 @@ function createSuspenseBoundary(
         queuePostFlushCb(effects)
       }
       suspense.effects = []
+      if (!pendingAncestor && !delayEnter && pendingBranch) {
+        flushPendingRootFunctionRefs(pendingBranch)
+      }
 
       // resolve parent suspense if all async deps are resolved
       if (isSuspensible) {

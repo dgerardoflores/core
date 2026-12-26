@@ -25,6 +25,19 @@ import { type ComponentOptions, getComponentPublicInstance } from './component'
 import { isTemplateRefKey, knownTemplateRefs } from './helpers/useTemplateRef'
 
 const pendingSetRefMap = new WeakMap<VNodeNormalizedRef, SchedulerJob>()
+// A normalized ref can be shared by multiple vnodes during a branch switch.
+const pendingRootFunctionRefs = new WeakMap<
+  object,
+  Map<VNodeRef, SchedulerJob>
+>()
+// A resolved replacement can expose its root ref before onResolve runs.
+export function flushPendingRootFunctionRefs(vnode: VNode): void {
+  const target = vnode.component || vnode.el
+  const jobs = target && pendingRootFunctionRefs.get(target)
+  if (jobs) {
+    for (const job of [...jobs.values()]) job()
+  }
+}
 /**
  * Function for handling a template ref
  */
@@ -136,7 +149,45 @@ export function setRef(
   }
 
   if (isFunction(ref)) {
-    callWithErrorHandling(ref, owner, ErrorCodes.FUNCTION_REF, [value, refs])
+    const target = vnode.component || vnode.el
+    const jobs = target && pendingRootFunctionRefs.get(target)
+    const cancel = (callback: VNodeRef) => {
+      const previous = jobs && jobs.get(callback)
+      if (previous) {
+        previous.flags! |= SchedulerJobFlags.DISPOSED
+        jobs!.delete(callback)
+      }
+    }
+    cancel(ref)
+    if (isFunction(oldRef) && oldRef !== ref) cancel(oldRef)
+
+    // A replacement root is mounted before the old root is unmounted.
+    // Publish its ref only after the old root has been cleared.
+    if (
+      value &&
+      target &&
+      parentSuspense &&
+      parentSuspense.pendingBranch === vnode &&
+      parentSuspense.activeBranch &&
+      !parentSuspense.isInFallback
+    ) {
+      let targetJobs = pendingRootFunctionRefs.get(target)
+      if (!targetJobs)
+        pendingRootFunctionRefs.set(target, (targetJobs = new Map()))
+      const job: SchedulerJob = () => {
+        if (targetJobs!.get(ref) !== job) return
+        targetJobs!.delete(ref)
+        callWithErrorHandling(ref, owner, ErrorCodes.FUNCTION_REF, [
+          value,
+          refs,
+        ])
+      }
+      job.id = -1
+      targetJobs.set(ref, job)
+      queuePostRenderEffect(job, parentSuspense)
+    } else {
+      callWithErrorHandling(ref, owner, ErrorCodes.FUNCTION_REF, [value, refs])
+    }
   } else {
     const _isString = isString(ref)
     const _isRef = isRef(ref)
